@@ -37,13 +37,14 @@ def build_specifications(obs, families):
 def compute_observed_metrics(obs):
     return data_io.all_observed_metrics(obs)
 
+# Cache key includes reps and balk_queue so changing slider invalidates cache
 @st.cache_data(show_spinner="Running validation simulations...")
 def run_validation(obs, specs, reps, balk_queue):
     return validate.validate_all(obs, specs, reps=reps, balk_queue=balk_queue)
 
 @st.cache_data(show_spinner="Running redesign simulations...")
 def run_redesign(rate, T, base_stages, new_stages, reps, seed, balk_queue):
-    return compare_scenarios(rate, T, base_stages, new_stages, reps, seed, 0.0, None)
+    return compare_scenarios(rate, T, base_stages, new_stages, reps, 1000, 0.0, None)
 
 @st.cache_data(show_spinner="Running what-if simulations...")
 def run_whatif(rate, T, stages, reps, seed):
@@ -54,7 +55,10 @@ if obs is None:
     st.error("No observation data found in data/field. Generate or copy visits.csv and customers.csv there first.")
     st.stop()
 
-reps = st.sidebar.slider("Simulation replications", 50, 500, 100, 50)
+# -------- SIDEBAR CONTROLS --------
+reps = st.sidebar.slider("Simulation replications", 20, 200, 50, 10)  # Reduced max for free tier
+run_button = st.sidebar.button("▶ Run Simulation", type="primary", use_container_width=True)
+
 issues = check_data_quality(obs)
 specs_fam = {}
 with st.sidebar.expander("Service-time distribution per stage", expanded=False):
@@ -136,26 +140,30 @@ with tabs[3]:
         "For each real visit we run the simulator with **that visit's** arrival rate, staffing and window length, "
         "many times. One real visit is a single random draw, so the fair test is whether the observed value falls "
         "inside the simulation's 95% band (2.5th-97.5th percentile), and whether the **bottleneck** is the same.")
-    with st.spinner("Simulating..."):
-        vt = run_validation(obs, specs, reps=100, balk_queue=None)
-    vd = validate.verdict(vt)
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Metrics inside 95% band", f"{vd['in_band_rate_all']:.0%}")
-    c2.metric("Key metrics inside band", f"{vd['in_band_rate_key']:.0%}")
-    c3.metric("Bottleneck matches", "YES" if vd["bottleneck_match"] else "NO")
-    c4.metric("Throughput within 10%", "YES" if vd["throughput_within_10pct"] else "NO")
-    if vd["pass"]:
-        st.success("Validation passed: bottleneck and throughput reproduced, and >=70% of metrics inside the band.")
+    
+    if run_button:
+        with st.spinner("Simulating..."):
+            vt = run_validation(obs, specs, reps=reps, balk_queue=None)
+        vd = validate.verdict(vt)
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Metrics inside 95% band", f"{vd['in_band_rate_all']:.0%}")
+        c2.metric("Key metrics inside band", f"{vd['in_band_rate_key']:.0%}")
+        c3.metric("Bottleneck matches", "YES" if vd["bottleneck_match"] else "NO")
+        c4.metric("Throughput within 10%", "YES" if vd["throughput_within_10pct"] else "NO")
+        if vd["pass"]:
+            st.success("Validation passed: bottleneck and throughput reproduced, and >=70% of metrics inside the band.")
+        else:
+            st.error("Validation NOT passed. Investigate before using the redesign: check data quality, "
+                     "the arrival-process assumption, and the chosen distributions.")
+        disp = vt.copy()
+        for col in ("observed", "sim_mean"):
+            disp[col] = disp[col].map(lambda v: f"{v:.2f}" if isinstance(v, (int, float, np.floating)) else str(v))
+        st.dataframe(disp, use_container_width=True)
+        st.download_button("Download validation table (CSV)", vt.to_csv(index=False), "validation.csv")
+        st.caption("Percent difference is (simulated mean - observed) / observed. Waits are noisy with a few dozen "
+                   "customers per visit; throughput, utilization and the bottleneck are the most reliable checks.")
     else:
-        st.error("Validation NOT passed. Investigate before using the redesign: check data quality, "
-                 "the arrival-process assumption, and the chosen distributions.")
-    disp = vt.copy()
-    for col in ("observed", "sim_mean"):
-        disp[col] = disp[col].map(lambda v: f"{v:.2f}" if isinstance(v, (int, float, np.floating)) else str(v))
-    st.dataframe(disp, use_container_width=True)
-    st.download_button("Download validation table (CSV)", vt.to_csv(index=False), "validation.csv")
-    st.caption("Percent difference is (simulated mean - observed) / observed. Waits are noisy with a few dozen "
-               "customers per visit; throughput, utilization and the bottleneck are the most reliable checks.")
+        st.info("Click **▶ Run Simulation** in the sidebar to run validation.")
 
 # ---------------------------------------------------------------- 5 redesign
 with tabs[4]:
@@ -182,21 +190,24 @@ with tabs[4]:
     base_st = make_stages(base_srv, specs)
     new_st = make_stages(new_srv, specs, speed)
     bq = int(balk) or None
-    with st.spinner("Simulating both scenarios on identical random numbers..."):
-        bdf, ndf, diff = compare_scenarios(rate, hours * 3600, base_st, new_st, 100, 1000, 0.0, None)
-    key = ["throughput_per_hr", "sojourn_mean_s", "sojourn_p90_s", "balked"] + \
-          [f"wait_{s}_mean_s" for s in STAGES] + [f"util_{s}" for s in STAGES] + [f"maxq_{s}" for s in STAGES]
-    key = [k for k in key if k in diff.index]
-    st.dataframe(diff.loc[key].round(3), use_container_width=True)
-    st.caption("diff = redesign - baseline, averaged over paired runs, with a 95% confidence interval. "
-               "If the interval excludes 0, the difference is statistically real, not noise.")
-    m = pd.DataFrame({"scenario": ["Current", "Redesign"],
-                      "avg time in system (s)": [bdf["sojourn_mean_s"].mean(), ndf["sojourn_mean_s"].mean()]})
-    st.plotly_chart(px.bar(m, x="scenario", y="avg time in system (s)", title="Customer time in system"),
-                    use_container_width=True)
-    added = sum(max(new_srv[s] - base_srv[s], 0) for s in STAGES)
-    st.info(f"Added staff positions in this redesign: **{added}**. Bottleneck after redesign: "
-            f"**{LABELS[ndf['bottleneck'].mode().iloc[0]]}** - if it moved, the constraint has shifted.")
+    if run_button:
+        with st.spinner("Simulating both scenarios on identical random numbers..."):
+            bdf, ndf, diff = compare_scenarios(rate, hours * 3600, base_st, new_st, reps, 1000, 0.0, None)
+        key = ["throughput_per_hr", "sojourn_mean_s", "sojourn_p90_s", "balked"] + \
+              [f"wait_{s}_mean_s" for s in STAGES] + [f"util_{s}" for s in STAGES] + [f"maxq_{s}" for s in STAGES]
+        key = [k for k in key if k in diff.index]
+        st.dataframe(diff.loc[key].round(3), use_container_width=True)
+        st.caption("diff = redesign - baseline, averaged over paired runs, with a 95% confidence interval. "
+                   "If the interval excludes 0, the difference is statistically real, not noise.")
+        m = pd.DataFrame({"scenario": ["Current", "Redesign"],
+                          "avg time in system (s)": [bdf["sojourn_mean_s"].mean(), ndf["sojourn_mean_s"].mean()]})
+        st.plotly_chart(px.bar(m, x="scenario", y="avg time in system (s)", title="Customer time in system"),
+                        use_container_width=True)
+        added = sum(max(new_srv[s] - base_srv[s], 0) for s in STAGES)
+        st.info(f"Added staff positions in this redesign: **{added}**. Bottleneck after redesign: "
+                f"**{LABELS[ndf['bottleneck'].mode().iloc[0]]}** - if it moved, the constraint has shifted.")
+    else:
+        st.info("Click **▶ Run Simulation** in the sidebar to run redesign comparison.")
 
 # ---------------------------------------------------------------- 6 what-if
 with tabs[5]:
@@ -208,11 +219,10 @@ with tabs[5]:
         d = replicate(float(r), 3600 * 2, make_stages({s: int(base_srv[s]) for s in STAGES}, specs), 33, 77, 0.0, None)
         rows.append({"arrivals_per_hr": r, "throughput_per_hr": d["throughput_per_hr"].mean(),
                      "avg_time_in_system_s": d["sojourn_mean_s"].mean(),
-                     **{f"util_{s}": d[f"util_{s}"].mean() for s in STAGES}})
+                     **{f"util_{s}": d[f"util_{s}"].mean() for s in STAGES]})
     wi = pd.DataFrame(rows)
     f = px.line(wi, x="arrivals_per_hr", y="avg_time_in_system_s", markers=True,
                 title="Time in system vs demand (2-hour window, starts empty)")
     st.plotly_chart(f, use_container_width=True)
     st.dataframe(wi.round(2), use_container_width=True)
     st.caption("The knee in the curve is where the bottleneck saturates: beyond it, waiting explodes.")
-

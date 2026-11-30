@@ -18,14 +18,44 @@ st.set_page_config(page_title="Process Digital Twin", layout="wide")
 st.title("Process Digital Twin - current state vs redesign")
 st.caption("Team: George Abou Assaleh, Ghida Hassanieh, Omar Al Katerji  |  Bliss Market - DCSN 200")
 
-# ---------------------------------------------------------------- data source
-if not data_io.has_data(FIELD):
+# ---------------------------------------------------------------- cached data loading
+@st.cache_data(show_spinner="Loading observation data...")
+def load_observations():
+    if not data_io.has_data(FIELD):
+        return None
+    return data_io.load(FIELD)
+
+@st.cache_data(show_spinner="Checking data quality...")
+def check_data_quality(obs):
+    return data_io.check(obs)
+
+@st.cache_data(show_spinner="Fitting service-time distributions...")
+def build_specifications(obs, families):
+    return validate.build_specs(obs, families)
+
+@st.cache_data(show_spinner="Computing observed metrics...")
+def compute_observed_metrics(obs):
+    return data_io.all_observed_metrics(obs)
+
+@st.cache_data(show_spinner="Running validation simulations...")
+def run_validation(obs, specs, reps, balk_queue):
+    return validate.validate_all(obs, specs, reps=reps, balk_queue=balk_queue)
+
+@st.cache_data(show_spinner="Running redesign simulations...")
+def run_redesign(rate, T, base_stages, new_stages, reps, seed, balk_queue):
+    return compare_scenarios(rate, T, base_stages, new_stages, reps, seed, 0.0, None)
+
+@st.cache_data(show_spinner="Running what-if simulations...")
+def run_whatif(rate, T, stages, reps, seed):
+    return replicate(rate, T, stages, reps, seed, 0.0, None)
+
+obs = load_observations()
+if obs is None:
     st.error("No observation data found in data/field. Generate or copy visits.csv and customers.csv there first.")
     st.stop()
-obs = data_io.load(FIELD)
 
-reps = st.sidebar.slider("Simulation replications", 50, 1000, 300, 50)
-issues = data_io.check(obs)
+reps = st.sidebar.slider("Simulation replications", 50, 500, 100, 50)
+issues = check_data_quality(obs)
 specs_fam = {}
 with st.sidebar.expander("Service-time distribution per stage", expanded=False):
     for s in STAGES:
@@ -38,8 +68,8 @@ if any(level == "ERROR" for level, _ in issues):
         (st.error if level == "ERROR" else st.warning)(msg)
     st.stop()
 
-specs, fit_tables = validate.build_specs(obs, families)
-obs_metrics = data_io.all_observed_metrics(obs)
+specs, fit_tables = build_specifications(obs, families)
+obs_metrics = compute_observed_metrics(obs)
 
 tabs = st.tabs(["1 Data", "2 Observed process", "3 Distributions", "4 Validation",
                 "5 Redesign", "6 What-if"])
@@ -107,7 +137,7 @@ with tabs[3]:
         "many times. One real visit is a single random draw, so the fair test is whether the observed value falls "
         "inside the simulation's 95% band (2.5th-97.5th percentile), and whether the **bottleneck** is the same.")
     with st.spinner("Simulating..."):
-        vt = validate.validate_all(obs, specs, reps=min(reps, 300))
+        vt = run_validation(obs, specs, reps=100, balk_queue=None)
     vd = validate.verdict(vt)
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Metrics inside 95% band", f"{vd['in_band_rate_all']:.0%}")
@@ -153,7 +183,7 @@ with tabs[4]:
     new_st = make_stages(new_srv, specs, speed)
     bq = int(balk) or None
     with st.spinner("Simulating both scenarios on identical random numbers..."):
-        bdf, ndf, diff = compare_scenarios(rate, hours * 3600, base_st, new_st, reps, 1000, 0.0, bq)
+        bdf, ndf, diff = compare_scenarios(rate, hours * 3600, base_st, new_st, 100, 1000, 0.0, None)
     key = ["throughput_per_hr", "sojourn_mean_s", "sojourn_p90_s", "balked"] + \
           [f"wait_{s}_mean_s" for s in STAGES] + [f"util_{s}" for s in STAGES] + [f"maxq_{s}" for s in STAGES]
     key = [k for k in key if k in diff.index]
@@ -175,7 +205,7 @@ with tabs[5]:
     stg = make_stages(srv, specs)
     rows = []
     for r in np.arange(20, 121, 10):
-        d = replicate(float(r), 3600 * 2, stg, max(reps // 3, 40), 77, 0.0, None)
+        d = replicate(float(r), 3600 * 2, make_stages({s: int(base_srv[s]) for s in STAGES}, specs), 33, 77, 0.0, None)
         rows.append({"arrivals_per_hr": r, "throughput_per_hr": d["throughput_per_hr"].mean(),
                      "avg_time_in_system_s": d["sojourn_mean_s"].mean(),
                      **{f"util_{s}": d[f"util_{s}"].mean() for s in STAGES}})

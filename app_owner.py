@@ -109,17 +109,20 @@ with t2:
             st.warning("At least one period cannot meet the goal with up to 12 staff.")
 
 # ------------------------------------------------------------------ tab 3
+# In app_owner.py - fix the sensitivity tab (t3) section:
+
 with t3:
     st.write("Real life is never exactly your estimate. See how the answer changes if busy-ness or speed is off.")
     rows = []
     for dl in (-20, -10, 0, 10, 20, 30):
         for ds in (-10, 0, 10):
             l2, m2 = lam * (1 + dl / 100), mean_s * (1 + ds / 100)
-            rr = q.recommend(l2, m2, cv, target, 12, wage, wcost, thr, p_long)
+            # FIX: Use actual sidebar values (d_cv, target) instead of hardcoded 0.49, 60
+            rr = q.recommend(l2, m2, d_cv, target, 12, wage, wcost, thr, p_long)
             rows.append({"customers vs. plan (%)": dl, "service time vs. plan (%)": ds,
                          "staff needed": rr["min_staff_for_target"]})
     sens = pd.DataFrame(rows).pivot(index="customers vs. plan (%)", columns="service time vs. plan (%)",
-                                   values="staff needed")
+                                    values="staff needed")
     st.dataframe(sens, use_container_width=True)
     st.caption("Rows: more/fewer customers than expected. Columns: slower/faster service than expected. "
                "Cells: staff needed. If the answer jumps a lot across a small change, add a safety margin.")

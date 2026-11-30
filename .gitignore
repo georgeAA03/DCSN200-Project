@@ -1,0 +1,43 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+
+# pytest
+.pytest_cache/
+.coverage
+
+# Streamlit
+.streamlit/secrets.toml
+
+# Environment
+.venv/
+.env
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Python version files (handled by deployment)
+runtime.txt
+.python-version
+
+# IDE temp files
+*.swp
+*.swo
+*~
+
+# Test cache
+.pytest_cache/
+.tox/
+
+# Build artifacts
+*.egg-info/
+dist/
+build/

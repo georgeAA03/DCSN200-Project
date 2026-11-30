@@ -15,6 +15,14 @@ cd d:\DCSN200_Project
 ```
 On another machine: `python -m venv .venv`, then `.venv\Scripts\pip install -r requirements.txt`.
 
+## Live Apps (Streamlit Cloud)
+No install needed — just click:
+
+| App | Link |
+|-----|------|
+| **Digital Twin** (Phase 1) | <https://dcsn200-project-app-twin.streamlit.app/> |
+| **Staffing Helper** (Phase 2) | <https://dcsn200-project-app-owner.streamlit.app/> |
+
 ## Order of work
 1. Send permission messages (`docs/02`). Collect data with the protocol (`docs/01`). Draw the manual map.
 2. Create `data/field/visits.csv` and `data/field/customers.csv` from your observation sheets.

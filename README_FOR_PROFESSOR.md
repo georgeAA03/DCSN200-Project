@@ -2,6 +2,12 @@
 
 ## Quick Start (Windows)
 
+### Option 0: Live Apps (Streamlit Cloud) — No Install
+| App | Link |
+|-----|------|
+| **Digital Twin** (Phase 1) | <https://dcsn200-project-app-twin.streamlit.app/> |
+| **Staffing Helper** (Phase 2) | <https://dcsn200-project-app-owner.streamlit.app/> |
+
 ### Option 1: One-Time Setup (Recommended)
 **Double-click `SETUP.bat` once** - it will:
 1. Auto-install Python (via Windows built-in winget) if missing

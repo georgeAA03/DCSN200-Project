@@ -1,0 +1,4 @@
+visit_id,date,day_of_week,period,duration_s,browse_servers,checkout_servers,n_balked,data_source,notes
+V1,2026-11-25,Wed,lunch,4500,10,1,1,FIELD-OBSERVED,"George timed arrivals, Ghida timed browse, Omar timed checkout. Weekday lunch during free hours between classes. Steady student traffic. Single cashier handling all checkout manually with paper and pen."
+V2,2026-11-27,Fri,dinner,4800,10,1,0,FIELD-OBSERVED,"Omar timed arrivals, George timed browse, Ghida timed checkout. Friday dinner. Peak rush period. Queue reached 5-6 customers at the single cashier. Manual calculation slows service."
+V3,2026-11-28,Sat,lunch,5100,10,1,7,FIELD-OBSERVED,"Ghida timed arrivals, Omar timed browse, George timed checkout. Saturday lunch from the dorms. Busy but manageable. Customers browse quickly but checkout line backs up. Stock notebook checked once for missing item."

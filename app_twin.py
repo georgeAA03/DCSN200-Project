@@ -219,7 +219,7 @@ with tabs[5]:
         d = replicate(float(r), 3600 * 2, make_stages({s: int(base_srv[s]) for s in STAGES}, specs), 33, 77, 0.0, None)
         rows.append({"arrivals_per_hr": r, "throughput_per_hr": d["throughput_per_hr"].mean(),
                      "avg_time_in_system_s": d["sojourn_mean_s"].mean(),
-                     **{f"util_{s}": d[f"util_{s}"].mean() for s in STAGES]})
+                     **{f"util_{s}": d[f"util_{s}"].mean() for s in STAGES}})
     wi = pd.DataFrame(rows)
     f = px.line(wi, x="arrivals_per_hr", y="avg_time_in_system_s", markers=True,
                 title="Time in system vs demand (2-hour window, starts empty)")

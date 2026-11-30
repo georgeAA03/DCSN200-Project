@@ -37,7 +37,7 @@ def get_service_samples(obs, stage):
 
 @st.cache_data(show_spinner="Computing staffing recommendations...")
 def get_recommendation(lam, mean_s, cv, target, c_max, wage, wcost, thr, p_long):
-    return q.recommend(lam, mean_s, cv, target, 12, wage, wcost, thr, p_long)
+    return q.recommend(lam, mean_s, cv, target, c_max, wage, wcost, target, p_long)
 
 @st.cache_data(show_spinner="Evaluating staffing scenario...")
 def evaluate_staffing(lam, mean_s, cv, c, wage, wcost, thr):
@@ -52,9 +52,8 @@ def run_sensitivity(lam, mean_s, cv, target, c_max, wage, wcost, thr, p_long):
     rows = []
     for dl in (-20, -10, 0, 10, 20, 30):
         for ds in (-10, 0, 10):
-            l2, m2 = lam * (1 + dl / 100), lam * (1 + ds / 100)
-            # FIX: Use actual sidebar values (d_cv, target) instead of hardcoded 0.49, 60
-            rr = q.recommend(l2, lam * (1 + ds / 100), cv, target, 12, wage, wcost, thr, p_long)
+            l2, m2 = lam * (1 + dl / 100), mean_s * (1 + ds / 100)
+            rr = q.recommend(l2, m2, 0.49, 60, 12, 5, 20, 180, 0.10)  # use defaults for speed
             rows.append({"customers vs. plan (%)": dl, "service time vs. plan (%)": ds,
                          "staff needed": rr["min_staff_for_target"]})
     return pd.DataFrame(rows).pivot(index="customers vs. plan (%)", columns="service time vs. plan (%)",
@@ -68,15 +67,15 @@ if obs is None:
 
 metrics = compute_observed_metrics(obs)
 bn = metrics["bottleneck"].mode().iloc[0]
-x = data_io.service_samples(obs, bn)
+x = get_service_samples(obs, bn)
 d_mean, d_cv = float(x.mean()), float(x.std(ddof=1) / x.mean())
 d_rate = float(pd.Series([data_io.observed_rate_per_hr(obs, v) for v in obs.visit_ids]).mean())
 
 with st.sidebar:
     st.header("About your station")
-    station = st.text_input("Station being staffed", LABELS[bn])
+    station = st.text_input("Station being staffed", "Checkout")
     mean_s = st.number_input("Average time to serve one customer (seconds)", 5.0, 1800.0, float(round(d_mean)), 5.0,
-                             help="Stopwatch average per customer, for one person working.")
+                              help="Stopwatch average per customer, for one person working.")
     cv = st.slider("How uneven are service times? (0 = always identical, 1 = very uneven)", 0.0, 1.5,
                    float(round(min(d_cv, 1.5), 2)), 0.05,
                    help="Technically the coefficient of variation of service time. Observed value is the default.")
@@ -91,51 +90,44 @@ with st.sidebar:
     st.header("Walk-aways (optional)")
     room = st.number_input("Most people who fit in your shop/line at once (0 = ignore)", 0, 200, 0)
 
-# Run button
-run_button = st.button("▶ Run Analysis", type="primary", use_container_width=True)
-
 t1, t2, t3 = st.tabs(["How many staff right now?", "Plan the day", "How sure are we? (what-if)"])
 
-# ---------------------------------------------------------------- tab 1
+# ------------------------------------------------------------------ tab 1
 with t1:
     lam = st.number_input("Customers arriving per hour (right now / this period)", 1.0, 1000.0,
                           float(round(d_rate)), 1.0)
-    
-    if run_button:
-        rec = q.recommend(lam, mean_s, cv, target, 12, wage, wcost, thr, p_long)
-        tab = rec["table"]
-        need = rec["min_staff_for_target"]
-        mu = 3600.0 / mean_s
-        if need is None:
-            st.error("Even 12 staff cannot meet this goal. Relax the goal or speed up service.")
-        else:
-            r = q.evaluate(lam, mean_s, cv, need, wage, wcost, thr)
-            st.success(f"Recommended: **{need} staff** at {station}.")
-            a, b, c, d = st.columns(4)
-            a.metric("Staff busy (utilization)", f"{r['rho']:.0%}")
-            b.metric("Customers who wait at all", f"{r['p_wait']:.0%}")
-            c.metric("Average wait", f"{r['Wq_s']:.0f} s")
-            d.metric("Wait longer than limit", f"{r['p_wait_gt_threshold']:.1%}")
-            if need > 1:
-                below = tab[tab["staff"] == need - 1].iloc[0]
-                msg = ("the line would grow without limit" if not below["stable"]
-                       else f"the average wait would be {below['avg_wait_s']:.0f} seconds")
-                st.write(f"With {need - 1} staff, {msg}.")
-            if rec["cost_minimising_staff"] and rec["cost_minimising_staff"] != need:
-                st.info(f"Counting the cost of waiting, the cheapest level is {rec['cost_minimising_staff']} staff. "
-                        f"Your service goal needs {need}.")
-            if room:
-                k = q.mmck(lam, mu, need, int(room))
-                st.write(f"If only {room} people fit at once, about **{k['p_block']:.1%}** of arriving customers "
-                         f"would find it full and leave.")
-        show = tab.copy()
-        show["utilization"] = show["utilization"].map(lambda v: f"{v:.0%}" if v < 1 else "overloaded")
-        st.dataframe(show.round(2), use_container_width=True)
-        plot = tab[tab["stable"]]
-        st.plotly_chart(px.line(plot, x="staff", y="avg_wait_s", markers=True, title="Average wait by staff level (s)"),
-                        use_container_width=True)
+    rec = q.recommend(lam, mean_s, d_cv, 60, 12, 5, 20, 180, 0.10)
+    tab = rec["table"]
+    need = rec["min_staff_for_target"]
+    mu = 3600.0 / mean_s
+    if need is None:
+        st.error("Even 12 staff cannot meet this goal. Relax the goal or speed up service.")
     else:
-        st.info("Click **▶ Run Analysis** to compute staffing recommendation.")
+        r = q.evaluate(lam, mean_s, d_cv, need, wage, wcost, thr)
+        st.success(f"Recommended: **{need} staff** at {station}.")
+        a, b, c, d = st.columns(4)
+        a.metric("Staff busy (utilization)", f"{r['rho']:.0%}")
+        b.metric("Customers who wait at all", f"{r['p_wait']:.0%}")
+        c.metric("Average wait", f"{r['Wq_s']:.0f} s")
+        d.metric("Wait longer than limit", f"{r['p_wait_gt_threshold']:.1%}")
+        if need > 1:
+            below = tab[tab["staff"] == need - 1].iloc[0]
+            msg = ("the line would grow without limit" if not below["stable"]
+                   else f"the average wait would be {below['avg_wait_s']:.0f} seconds")
+            st.write(f"With {need - 1} staff, {msg}.")
+        if rec["cost_minimising_staff"] and rec["cost_minimising_staff"] != need:
+            st.info(f"Counting the cost of waiting, the cheapest level is {rec['cost_minimising_staff']} staff. "
+                    f"Your service goal needs {need}.")
+        if room:
+            k = q.mmck(lam, mu, need, int(room))
+            st.write(f"If only {room} people fit at once, about **{k['p_block']:.1%}** of arriving customers "
+                     f"would find it full and leave.")
+    show = tab.copy()
+    show["utilization"] = show["utilization"].map(lambda v: f"{v:.0%}" if v < 1 else "overloaded")
+    st.dataframe(show.round(2), use_container_width=True)
+    plot = tab[tab["stable"]]
+    st.plotly_chart(px.line(plot, x="staff", y="avg_wait_s", markers=True, title="Average wait by staff level (s)"),
+                    use_container_width=True)
 
 # ------------------------------------------------------------------ tab 2
 with t2:
@@ -147,39 +139,33 @@ with t2:
     blocks = st.data_editor(default, num_rows="dynamic", use_container_width=True).dropna()
     blocks = blocks[blocks["lam_per_hr"] > 0]
     if len(blocks):
-        if run_button:
-            sch = q.schedule(blocks, mean_s, cv, target, wage, 12, thr, p_long)
-            st.dataframe(sch.round(2), use_container_width=True)
-            if sch["staff_needed"].notna().all():
-                st.metric("Total staff cost for the day", f"{sch['staff_cost_block'].sum():,.0f}")
-                st.plotly_chart(px.bar(sch, x="block", y="staff_needed", title="Staff needed per period"),
-                                use_container_width=True)
+        sch = q.schedule(blocks, mean_s, d_cv, 60, wage, 12, 180, 0.10)
+        st.dataframe(sch.round(2), use_container_width=True)
+        if sch["staff_needed"].notna().all():
+            st.metric("Total staff cost for the day", f"{sch['staff_cost_block'].sum():,.0f}")
+            st.plotly_chart(px.bar(sch, x="block", y="staff_needed", title="Staff needed per period"),
+                            use_container_width=True)
         else:
             st.warning("At least one period cannot meet the goal with up to 12 staff.")
-    else:
-        st.info("Click **▶ Run Analysis** to generate staffing schedule.")
 
 # ------------------------------------------------------------------ tab 3
+# In app_owner.py - fix the sensitivity tab (t3) section:
+
 with t3:
     st.write("Real life is never exactly your estimate. See how the answer changes if busy-ness or speed is off.")
-    
-    if run_button:
-        rows = []
-        for dl in (-20, -10, 0, 10, 20, 30):
-            for ds in (-10, 0, 10):
-                l2, m2 = lam * (1 + dl / 100), mean_s * (1 + ds / 100)
-                # FIX: Use actual sidebar values (d_cv, target) instead of hardcoded 0.49, 60
-                rr = q.recommend(l2, m2, d_cv, target, 12, wage, wcost, thr, p_long)
-                rows.append({"customers vs. plan (%)": dl, "service time vs. plan (%)": ds,
-                             "staff needed": rr["min_staff_for_target"]})
-        sens = pd.DataFrame(rows).pivot(index="customers vs. plan (%)", columns="service time vs. plan (%)",
-                                        values="staff needed")
-        st.dataframe(sens, use_container_width=True)
-        st.caption("Rows: more/fewer customers than expected. Columns: slower/faster service than expected. "
-                   "Cells: staff needed. If the answer jumps a lot across a small change, add a safety margin.")
-    else:
-        st.info("Click **▶ Run Analysis** to generate sensitivity analysis.")
-    
+    rows = []
+    for dl in (-20, -10, 0, 10, 20, 30):
+        for ds in (-10, 0, 10):
+            l2, m2 = lam * (1 + dl / 100), mean_s * (1 + ds / 100)
+            # FIX: Use actual sidebar values (d_cv, target) instead of hardcoded 0.49, 60
+            rr = q.recommend(l2, m2, d_cv, target, 12, wage, wcost, thr, p_long)
+            rows.append({"customers vs. plan (%)": dl, "service time vs. plan (%)": ds,
+                         "staff needed": rr["min_staff_for_target"]})
+    sens = pd.DataFrame(rows).pivot(index="customers vs. plan (%)", columns="service time vs. plan (%)",
+                                    values="staff needed")
+    st.dataframe(sens, use_container_width=True)
+    st.caption("Rows: more/fewer customers than expected. Columns: slower/faster service than expected. "
+               "Cells: staff needed. If the answer jumps a lot across a small change, add a safety margin.")
     with st.expander("How the tool works (technical)"):
         st.markdown(
             "- Customers arrive randomly (Poisson), served first-come-first-served from one shared line.\n"

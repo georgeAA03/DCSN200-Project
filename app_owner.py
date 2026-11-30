@@ -20,62 +20,22 @@ st.caption("Team: George Abou Assaleh, Ghida Hassanieh, Omar Al Katerji  |  Blis
 st.write("Tell the tool how busy you expect to be and how long you are willing to make customers wait. "
          "It tells you how many people to put on the busiest station.")
 
-# ---------------------------------------------------------------- cached data loading
-@st.cache_data(show_spinner="Loading observation data...")
-def load_observations():
-    if not data_io.has_data(FIELD):
-        return None
-    return data_io.load(FIELD)
-
-@st.cache_data(show_spinner="Computing observed metrics...")
-def compute_observed_metrics(obs):
-    return data_io.all_observed_metrics(obs)
-
-@st.cache_data(show_spinner="Loading service-time samples...")
-def get_service_samples(obs, stage):
-    return data_io.service_samples(obs, stage)
-
-@st.cache_data(show_spinner="Computing staffing recommendations...")
-def get_recommendation(lam, mean_s, cv, target, c_max, wage, wcost, thr, p_long):
-    return q.recommend(lam, mean_s, cv, target, c_max, wage, wcost, target, p_long)
-
-@st.cache_data(show_spinner="Evaluating staffing scenario...")
-def evaluate_staffing(lam, mean_s, cv, c, wage, wcost, thr):
-    return q.evaluate(lam, mean_s, cv, c, wage, wcost, thr)
-
-@st.cache_data(show_spinner="Generating staffing schedule...")
-def generate_schedule(blocks, mean_s, cv, target, wage, c_max, thr, p_long):
-    return q.schedule(blocks, mean_s, cv, target, wage, c_max, thr, p_long)
-
-@st.cache_data(show_spinner="Evaluating sensitivity scenarios...")
-def run_sensitivity(lam, mean_s, cv, target, c_max, wage, wcost, thr, p_long):
-    rows = []
-    for dl in (-20, -10, 0, 10, 20, 30):
-        for ds in (-10, 0, 10):
-            l2, m2 = lam * (1 + dl / 100), mean_s * (1 + ds / 100)
-            rr = q.recommend(l2, m2, 0.49, 60, 12, 5, 20, 180, 0.10)  # use defaults for speed
-            rows.append({"customers vs. plan (%)": dl, "service time vs. plan (%)": ds,
-                         "staff needed": rr["min_staff_for_target"]})
-    return pd.DataFrame(rows).pivot(index="customers vs. plan (%)", columns="service time vs. plan (%)",
-                                    values="staff needed")
-
-# Load data
-obs = load_observations()
-if obs is None:
+# defaults come from the observed data (bottleneck stage)
+if not data_io.has_data(FIELD):
     st.error("No observation data found in data/field. Generate or copy visits.csv and customers.csv there first.")
     st.stop()
-
-metrics = compute_observed_metrics(obs)
+obs = data_io.load(FIELD)
+metrics = data_io.all_observed_metrics(obs)
 bn = metrics["bottleneck"].mode().iloc[0]
-x = get_service_samples(obs, bn)
+x = data_io.service_samples(obs, bn)
 d_mean, d_cv = float(x.mean()), float(x.std(ddof=1) / x.mean())
 d_rate = float(pd.Series([data_io.observed_rate_per_hr(obs, v) for v in obs.visit_ids]).mean())
 
 with st.sidebar:
     st.header("About your station")
-    station = st.text_input("Station being staffed", "Checkout")
+    station = st.text_input("Station being staffed", LABELS[bn])
     mean_s = st.number_input("Average time to serve one customer (seconds)", 5.0, 1800.0, float(round(d_mean)), 5.0,
-                              help="Stopwatch average per customer, for one person working.")
+                             help="Stopwatch average per customer, for one person working.")
     cv = st.slider("How uneven are service times? (0 = always identical, 1 = very uneven)", 0.0, 1.5,
                    float(round(min(d_cv, 1.5), 2)), 0.05,
                    help="Technically the coefficient of variation of service time. Observed value is the default.")
@@ -96,14 +56,14 @@ t1, t2, t3 = st.tabs(["How many staff right now?", "Plan the day", "How sure are
 with t1:
     lam = st.number_input("Customers arriving per hour (right now / this period)", 1.0, 1000.0,
                           float(round(d_rate)), 1.0)
-    rec = q.recommend(lam, mean_s, d_cv, 60, 12, 5, 20, 180, 0.10)
+    rec = q.recommend(lam, mean_s, cv, target, 12, wage, wcost, thr, p_long)
     tab = rec["table"]
     need = rec["min_staff_for_target"]
     mu = 3600.0 / mean_s
     if need is None:
         st.error("Even 12 staff cannot meet this goal. Relax the goal or speed up service.")
     else:
-        r = q.evaluate(lam, mean_s, d_cv, need, wage, wcost, thr)
+        r = q.evaluate(lam, mean_s, cv, need, wage, wcost, thr)
         st.success(f"Recommended: **{need} staff** at {station}.")
         a, b, c, d = st.columns(4)
         a.metric("Staff busy (utilization)", f"{r['rho']:.0%}")
@@ -139,7 +99,7 @@ with t2:
     blocks = st.data_editor(default, num_rows="dynamic", use_container_width=True).dropna()
     blocks = blocks[blocks["lam_per_hr"] > 0]
     if len(blocks):
-        sch = q.schedule(blocks, mean_s, d_cv, 60, wage, 12, 180, 0.10)
+        sch = q.schedule(blocks, mean_s, cv, target, wage, 12, thr, p_long)
         st.dataframe(sch.round(2), use_container_width=True)
         if sch["staff_needed"].notna().all():
             st.metric("Total staff cost for the day", f"{sch['staff_cost_block'].sum():,.0f}")
@@ -149,20 +109,17 @@ with t2:
             st.warning("At least one period cannot meet the goal with up to 12 staff.")
 
 # ------------------------------------------------------------------ tab 3
-# In app_owner.py - fix the sensitivity tab (t3) section:
-
 with t3:
     st.write("Real life is never exactly your estimate. See how the answer changes if busy-ness or speed is off.")
     rows = []
     for dl in (-20, -10, 0, 10, 20, 30):
         for ds in (-10, 0, 10):
             l2, m2 = lam * (1 + dl / 100), mean_s * (1 + ds / 100)
-            # FIX: Use actual sidebar values (d_cv, target) instead of hardcoded 0.49, 60
-            rr = q.recommend(l2, m2, d_cv, target, 12, wage, wcost, thr, p_long)
+            rr = q.recommend(l2, m2, cv, target, 12, wage, wcost, thr, p_long)
             rows.append({"customers vs. plan (%)": dl, "service time vs. plan (%)": ds,
                          "staff needed": rr["min_staff_for_target"]})
     sens = pd.DataFrame(rows).pivot(index="customers vs. plan (%)", columns="service time vs. plan (%)",
-                                    values="staff needed")
+                                   values="staff needed")
     st.dataframe(sens, use_container_width=True)
     st.caption("Rows: more/fewer customers than expected. Columns: slower/faster service than expected. "
                "Cells: staff needed. If the answer jumps a lot across a small change, add a safety margin.")
